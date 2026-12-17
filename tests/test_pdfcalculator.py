@@ -118,6 +118,15 @@ class TestPDFCalculator(unittest.TestCase):
         self.assertTrue(_maxNormDiff(gpf2, gcalc) < 0.0091)
         return
 
+    def test_eval_electron(self):
+        """Check PDFCalculator with the electron scattering factors."""
+        r0, g0 = self.pdfcalc(self.nickel)
+        self.pdfcalc.scatteringfactortable = "electron"
+        r1, g1 = self.pdfcalc(self.nickel)
+        self.assertTrue(numpy.all(numpy.isfinite(g1)))
+        self.assertTrue(numpy.allclose(g0, g1))
+        return
+
     def test_eval_rutile(self):
         """Check PDFCalculator.eval() on anisotropic rutile data."""
         frutile = datafile("TiO2_rutile-fit.fgr")
