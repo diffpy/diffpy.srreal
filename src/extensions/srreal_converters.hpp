@@ -25,7 +25,9 @@
 #include <nanobind/stl/shared_ptr.h>
 
 #include <algorithm>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <diffpy/srreal/forwardtypes.hpp>
 #include <diffpy/srreal/R3linalg.hpp>
@@ -317,6 +319,24 @@ inline nb::object
 convertToNumPyArray(const ::diffpy::srreal::QuantityType& value)
 {
     return convertToNumPyArray(value.begin(), value.end());
+}
+
+
+/// Copy equal-length rows, preserving the column count even for no rows.
+inline nb::object
+convertToNumPyArray(const std::vector<diffpy::srreal::QuantityType>& rows,
+        size_t ncolumns)
+{
+    const size_t sz[] = {rows.size(), ncolumns};
+    auto result = createNumPyDoubleArray(2, sz);
+    double* dest = result.array.data();
+    for (const auto& row : rows)
+    {
+        if (row.size() != ncolumns)
+            throw std::logic_error("Inconsistent array row length.");
+        dest = std::copy(row.begin(), row.end(), dest);
+    }
+    return result.object;
 }
 
 

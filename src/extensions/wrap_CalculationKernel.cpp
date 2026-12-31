@@ -29,8 +29,9 @@ namespace nswrap_CalculationKernel {
 const char* doc_availableCalculationKernels = "\
 Return the kernels this machine can run, CPU kernels first in order of\n\
 preference.  CUDA builds add 'cuda' and 'cuda-mixed' on compatible\n\
-devices; these fall back to the CPU for masked sums, custom peak\n\
-profiles and per-bond evaluations.\n\
+devices.  These sum the pairs of a full evaluation and of\n\
+getPDFDerivatives, and fall back to the CPU for masked sums, custom\n\
+peak profiles and per-bond evaluations.\n\
 ";
 
 const char* doc_getCalculationKernel = "\

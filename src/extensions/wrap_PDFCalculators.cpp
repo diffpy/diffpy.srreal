@@ -17,6 +17,10 @@
 *****************************************************************************/
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/pair.h>
+
+#include <string>
+#include <utility>
 
 #include <diffpy/srreal/DebyePDFCalculator.hpp>
 #include <diffpy/srreal/PDFCalculator.hpp>
@@ -126,6 +130,75 @@ const char* doc_PDFCalculator = "\
 Calculate PDF using the real-space summation of PeakProfile functions.\n\
 ";
 
+const char* doc_PDFCommon_hasPDFDerivative = "\
+Return True if getPDFDerivatives accepts this parameter now.\n\
+\n\
+name    -- parameter name, see getPDFDerivatives.\n\
+site    -- zero-based index of the site for a parameter of one site,\n\
+           otherwise -1.  For a diffpy.structure.Structure this is the\n\
+           index of the atom.\n\
+";
+
+const char* doc_PDFCommon_getPDFDerivatives = "\
+Return analytic derivatives of pdf with respect to model parameters.\n\
+\n\
+parameters -- iterable of parameter names, (name, site) pairs for\n\
+              parameters of one site, or dicts mapping names or pairs\n\
+              to real factors d(parameter)/d(variable).\n\
+\n\
+Return a NumPy array of shape (len(parameters), len(rgrid)) with one\n\
+row per item, in the order requested.\n\
+\n\
+Use a dict when several parameters follow one fit variable.  For\n\
+example, {'a': 1, 'b': 1, 'c': 1} gives the derivative with respect to\n\
+the edge of a cubic cell.  The weighted sum of the derivatives takes\n\
+one pass over the pairs instead of one per parameter.  An empty dict\n\
+gives a row of zeros.\n\
+\n\
+Parameters of the calculator:\n\
+\n\
+scale, qdamp, spdiameter -- attributes of the built-in envelopes\n\
+    'scale', 'qresolution' and 'sphericalshape'.  They are available\n\
+    whenever that envelope is in use.\n\
+delta1, delta2, qbroad, qbroad_seperable -- attributes of the Jeong\n\
+    peak width model, or width for the constant model.\n\
+a, b, c, alpha, beta, gamma -- lattice parameters at fixed fractional\n\
+    coordinates.  The angles are in degrees.\n\
+\n\
+Parameters of a site, given as (name, site) with a zero-based site:\n\
+\n\
+x, y, z -- Cartesian position.\n\
+uiso -- isotropic displacement, which changes U11, U22 and U33 together.\n\
+u11, u22, u33, u12, u13, u23 -- elements of the Cartesian displacement\n\
+    tensor.  Use uiso for an isotropic site.\n\
+occupancy -- occupancy of the site.\n\
+\n\
+Except for the envelope parameters, the derivatives belong to the\n\
+structure of the last eval().  Call eval() first, and again after\n\
+changing the structure or the calculator, or after unpickling or\n\
+copying it.  They need the Jeong, Debye-Waller or constant peak width\n\
+model.  Unless the peak width is constant, displacement derivatives\n\
+need a positive definite displacement tensor at the site.  In a\n\
+crystal with symmetry operations the site parameters are uiso and\n\
+occupancy, which apply to all symmetry copies of the site, and lattice\n\
+derivatives need isotropic sites.\n\
+\n\
+Raise ValueError naming the parameter and the reason if a derivative\n\
+is not available.  Use hasPDFDerivative to check beforehand.\n\
+";
+
+const char* doc_PDFCalculator_derivativeNotes = "\
+\n\
+Derivatives other than those of the envelope parameters also need the\n\
+Gaussian or cropped Gaussian peak profile.\n\
+";
+
+const char* doc_DebyePDFCalculator_derivativeNotes = "\
+\n\
+The derivatives hold fixed the Q grid and, for each pair, the Q at\n\
+which debyeprecision ends its sum.\n\
+";
+
 const char* doc_PDFCalculator_peakprofile = "\
 Instance of PeakProfile that calculates the real-space profile for\n\
 a single atom-pair contribution.  This can be assigned either a\n\
@@ -193,6 +266,57 @@ DECLARE_PYARRAY_METHOD_WRAPPER(getRgrid, getRgrid_asarray)
 DECLARE_PYARRAY_METHOD_WRAPPER(getF, getF_asarray)
 DECLARE_PYARRAY_METHOD_WRAPPER(getQgrid, getQgrid_asarray)
 DECLARE_PYLIST_METHOD_WRAPPER(usedEnvelopeTypes, usedEnvelopeTypes_aslist)
+
+// wrappers for analytic PDF derivatives
+
+template <class T>
+bool hasPDFDerivative(const T& obj, const std::string& name, int site)
+{
+    return obj.hasPDFDerivative({name, site});
+}
+
+
+PDFParameter extractPDFParameter(nb::handle item)
+{
+    std::pair<std::string, int> parameter{"", -1};
+    if (!nb::try_cast(item, parameter.first) &&
+            !nb::try_cast(item, parameter))
+        throw nb::type_error("Expected a parameter name string or a "
+                "(name, site) pair with a string name and integer site.");
+    return {std::move(parameter.first), parameter.second};
+}
+
+
+template <class T>
+nb::object getPDFDerivatives(T& obj, nb::iterable parameters)
+{
+    nb::object real = nb::module_::import_("numbers").attr("Real");
+    std::vector<PDFVariable> requested;
+    for (nb::handle item : parameters)
+    {
+        auto& variable = requested.emplace_back();
+        if (!nb::isinstance<nb::dict>(item))
+        {
+            variable.emplace_back(extractPDFParameter(item), 1.0);
+            continue;
+        }
+        auto factors = nb::borrow<nb::dict>(item);
+        variable.reserve(factors.size());
+        for (auto [key, value] : factors)
+        {
+            double factor;
+            if (!nb::isinstance(value, real) || !nb::try_cast(value, factor))
+                throw nb::type_error("Expected a real number for the "
+                        "parameter factor.");
+            variable.emplace_back(extractPDFParameter(key), factor);
+        }
+    }
+    const auto rows = obj.getPDFDerivatives(requested);
+    const size_t ncolumns = rows.empty() ? obj.getRgrid().size() :
+            rows.front().size();
+    return convertToNumPyArray(rows, ncolumns);
+}
+
 
 // wrappers for the peakprofile property
 
@@ -320,8 +444,10 @@ std::string getradiationtype(T& obj)
 // and the compiler performs the C++ pointer adjustments for the other bases.
 
 template <class W, class C>
-C& wrap_PDFCommon(C& cls)
+C& wrap_PDFCommon(C& cls, const char* derivativeNotes)
 {
+    const std::string doc_getPDFDerivatives =
+            std::string(doc_PDFCommon_getPDFDerivatives) + derivativeNotes;
     cls
         // result vectors
         .def_prop_ro("pdf", getPDF_asarray<W>, doc_PDFCommon_pdf)
@@ -329,6 +455,15 @@ C& wrap_PDFCommon(C& cls)
         .def_prop_ro("rgrid", getRgrid_asarray<W>, doc_PDFCommon_rgrid)
         .def_prop_ro("fq", getF_asarray<W>, doc_PDFCommon_fq)
         .def_prop_ro("qgrid", getQgrid_asarray<W>, doc_PDFCommon_qgrid)
+        // analytic PDF derivatives
+        .def("hasPDFDerivative", hasPDFDerivative<W>,
+                nb::arg("name"), nb::arg("site") = -1,
+                doc_PDFCommon_hasPDFDerivative)
+        .def("getPDFDerivatives", getPDFDerivatives<W>,
+                nb::arg("parameters"),
+                nb::sig("def getPDFDerivatives(self, parameters: "
+                        "collections.abc.Iterable) -> numpy.ndarray"),
+                doc_getPDFDerivatives.c_str())
         // PDF envelopes
         .def_prop_rw("envelopes",
                 getenvelopes<W>, setenvelopes<W>,
@@ -599,7 +734,8 @@ void wrap_PDFCalculators(nb::module_& m)
     // DebyePDFCalculator
     nb::class_<DebyePDFCalculator, PairQuantity>
             dbpdfc_class(m, "DebyePDFCalculator", doc_DebyePDFCalculator);
-    wrap_PDFCommon<DebyePDFCalculator>(dbpdfc_class)
+    wrap_PDFCommon<DebyePDFCalculator>(dbpdfc_class,
+            doc_DebyePDFCalculator_derivativeNotes)
         .def(nb::init<>())
         .def("setOptimumQstep", &DebyePDFCalculator::setOptimumQstep,
                 doc_DebyePDFCalculator_setOptimumQstep)
@@ -611,7 +747,7 @@ void wrap_PDFCalculators(nb::module_& m)
     // PDFCalculator
     nb::class_<PDFCalculator, PairQuantity>
         pdfc_class(m, "PDFCalculator", doc_PDFCalculator);
-    wrap_PDFCommon<PDFCalculator>(pdfc_class)
+    wrap_PDFCommon<PDFCalculator>(pdfc_class, doc_PDFCalculator_derivativeNotes)
         .def(nb::init<>())
         // PDF peak profile
         .def_prop_rw("peakprofile",
