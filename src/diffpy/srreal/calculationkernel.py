@@ -15,9 +15,10 @@
 """Selection of the kernel that sums the contributions of atom pairs.
 
 PDFCalculator and DebyePDFCalculator send full pair sums to the selected
-kernel, by default the best one the CPU supports.  For refinements with
-'cuda-mixed', use larger finite-difference steps and verify the fit in
-double precision.
+kernel, by default the best one the CPU supports, and getPDFDerivatives
+sends the pair sums of the derivatives there too.  For refinements with
+'cuda-mixed', use these derivatives or larger finite-difference steps,
+and verify the fit in double precision.
 """
 
 # exported items
